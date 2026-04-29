@@ -20,10 +20,17 @@ import com.ververica.flinktraining.exercises.datastream_java.datatypes.TaxiFare;
 import com.ververica.flinktraining.exercises.datastream_java.sources.TaxiFareSource;
 import com.ververica.flinktraining.exercises.datastream_java.utils.ExerciseBase;
 import com.ververica.flinktraining.exercises.datastream_java.utils.MissingSolutionException;
+import com.ververica.flinktraining.solutions.datastream_java.windows.HourlyTipsSolution;
 import org.apache.flink.api.java.utils.ParameterTool;
 import org.apache.flink.streaming.api.TimeCharacteristic;
 import org.apache.flink.streaming.api.datastream.DataStream;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
+import org.apache.flink.api.java.tuple.Tuple3;
+import org.apache.flink.streaming.api.functions.windowing.ProcessWindowFunction;
+import org.apache.flink.streaming.api.windowing.assigners.TumblingEventTimeWindows;
+import org.apache.flink.streaming.api.windowing.time.Time;
+import org.apache.flink.streaming.api.windowing.windows.TimeWindow;
+import org.apache.flink.util.Collector;
 
 /**
  * The "Hourly Tips" exercise of the Flink training
@@ -40,27 +47,44 @@ public class HourlyTipsExercise extends ExerciseBase {
 
 	public static void main(String[] args) throws Exception {
 
-		// read parameters
 		ParameterTool params = ParameterTool.fromArgs(args);
 		final String input = params.get("input", ExerciseBase.pathToFareData);
 
 		final int maxEventDelay = 60;       // events are out of order by max 60 seconds
 		final int servingSpeedFactor = 600; // events of 10 minutes are served in 1 second
 
-		// set up streaming execution environment
 		StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
 		env.setStreamTimeCharacteristic(TimeCharacteristic.EventTime);
 		env.setParallelism(ExerciseBase.parallelism);
 
-		// start the data generator
 		DataStream<TaxiFare> fares = env.addSource(fareSourceOrTest(new TaxiFareSource(input, maxEventDelay, servingSpeedFactor)));
 
-		throw new MissingSolutionException();
+		DataStream<Tuple3<Long, Long, Float>> hourlyTips = fares
+				.keyBy(fare -> fare.driverId)
+				.window(TumblingEventTimeWindows.of(Time.hours(1)))
+				.process(new AddTips());
 
-//		printOrTest(hourlyMax);
+		DataStream<Tuple3<Long, Long, Float>> hourlyMax = hourlyTips
+				.keyBy(t -> t.f0)
+				.window(TumblingEventTimeWindows.of(Time.hours(1)))
+				.maxBy(2);
 
-		// execute the transformation pipeline
-//		env.execute("Hourly Tips (java)");
+		printOrTest(hourlyMax);
+
+		env.execute("Hourly Tips (java)");
+	}
+
+	public static class AddTips extends ProcessWindowFunction<
+			TaxiFare, Tuple3<Long, Long, Float>, Long, TimeWindow> {
+
+		@Override
+		public void process(Long key, Context context, Iterable<TaxiFare> fares, Collector<Tuple3<Long, Long, Float>> out) {
+			float sumOfTips = 0F;
+			for (TaxiFare f : fares) {
+				sumOfTips += f.tip;
+			}
+			out.collect(new Tuple3<>(context.window().getEnd(), key, sumOfTips));
+		}
 	}
 
 }
